@@ -1,9 +1,11 @@
+import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import WebSocket, { WebSocketServer } from 'ws';
+import WebSocket, { type ServerOptions, WebSocketServer } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { PluginClient } from '../../src/driver/plugin-client';
+import { PluginClient } from '../../src/driver/plugin-client.js';
 
 interface TestServer {
    readonly server: WebSocketServer;
@@ -11,13 +13,16 @@ interface TestServer {
    readonly port: number;
 }
 
-describe('PluginClient heartbeat', () => {
+describe('PluginClient connections', () => {
    const clients: PluginClient[] = [],
          servers: TestServer[] = [];
 
-   async function createServer(onConnection?: (socket: WebSocket) => void): Promise<TestServer> {
+   async function createServer(
+      onConnection?: (socket: WebSocket) => void,
+      verifyClient?: ServerOptions['verifyClient']
+   ): Promise<TestServer> {
       const sockets = new Set<WebSocket>(),
-            server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+            server = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient });
 
       server.on('connection', (socket) => {
          sockets.add(socket);
@@ -61,6 +66,120 @@ describe('PluginClient heartbeat', () => {
             server.close(() => { resolve(); });
          });
       }));
+   });
+
+   it('shares a pending reconnect between commands and the scheduled retry', async () => {
+      let upgrades = 0;
+
+      const { port, sockets, server } = await createServer(undefined, (_info, accept) => {
+         upgrades += 1;
+         if (upgrades === 1) {
+            accept(true);
+         } else {
+            // Hold the upgrade past the scheduled one-second reconnect.
+            setTimeout(() => { accept(true); }, 1100);
+         }
+      });
+
+      const client = createClient(port);
+
+      server.on('connection', (socket) => {
+         socket.on('message', (data) => {
+            const { id } = JSON.parse(data.toString()) as { id: string };
+
+            socket.send(JSON.stringify({ id, success: true }));
+         });
+      });
+      await client.connect();
+      const disconnected = once(client, 'disconnected');
+
+      for (const socket of sockets) {
+         socket.close();
+      }
+      await disconnected;
+
+      const replies = await Promise.allSettled([
+         client.sendCommand({ command: 'first' }),
+         client.sendCommand({ command: 'second' }),
+      ]);
+
+      expect(replies.map((reply) => { return reply.status; })).toEqual([ 'fulfilled', 'fulfilled' ]);
+      expect(upgrades).toBe(2);
+   });
+
+   it('keeps requests on the replacement socket when the old socket finishes closing', async () => {
+      const peers: WebSocket[] = [],
+            { port } = await createServer((socket) => { peers.push(socket); }),
+            client = createClient(port);
+
+      await client.connect();
+      const [ oldPeer ] = peers,
+            oldMessage = once(oldPeer, 'message'),
+            oldRequest = Promise.allSettled([ client.sendCommand({ command: 'old' }) ]);
+
+      await oldMessage;
+      oldPeer.pause();
+      client.disconnect();
+      await client.connect();
+
+      const newPeer = peers[1],
+            newMessage = once(newPeer, 'message'),
+            newRequest = Promise.allSettled([ client.sendCommand({ command: 'new' }) ]),
+            [ data ] = await newMessage,
+            { id } = JSON.parse(data.toString()) as { id: string };
+
+      oldPeer.resume();
+      expect((await oldRequest)[0].status).toBe('rejected');
+      newPeer.send(JSON.stringify({ id, success: true }));
+      expect((await newRequest)[0].status).toBe('fulfilled');
+      expect(client.isConnected()).toBe(true);
+   });
+
+   it('rejects callers of a failed shared upgrade and permits another attempt', async () => {
+      let attempts = 0;
+
+      const { port } = await createServer(undefined, () => {
+         attempts += 1;
+         return attempts > 1;
+      });
+
+      const client = createClient(port),
+            failed = await Promise.allSettled([ client.connect(), client.connect() ]);
+
+      expect(failed.map((result) => { return result.status; })).toEqual([ 'rejected', 'rejected' ]);
+      await client.connect();
+      expect(await client.checkConnection()).toBe(true);
+      expect(attempts).toBe(2);
+   });
+
+   it('keeps automatic reconnect disabled when a command retries after disconnect', async () => {
+      let connections = 0;
+
+      const { port } = await createServer((socket) => {
+         connections += 1;
+         socket.on('message', (data) => {
+            const { id } = JSON.parse(data.toString()) as { id: string };
+
+            if (connections === 1) {
+               socket.send(JSON.stringify({ id, success: false, error: 'window not found' }));
+               socket.send(JSON.stringify({ event: 'retrying' }));
+            } else {
+               socket.send(JSON.stringify({ id, success: true }));
+               socket.close();
+            }
+         });
+      });
+
+      const client = createClient(port),
+            retrying = once(client, 'event'),
+            request = client.sendCommand({ command: 'get_window_info' });
+
+      await retrying;
+      client.disconnect();
+      await request;
+      await delay(1200);
+      expect(connections).toBe(2);
+      expect(client.isConnected()).toBe(false);
    });
 
    it('confirms a healthy OPEN connection with ping/pong', async () => {
