@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-03
+
+### Security
+
+* Reject browser-originated WebSocket connections to the MCP Bridge plugin.
+* Encode untrusted values in generated webview JavaScript.
+* Update `@modelcontextprotocol/sdk`, `ws`, and other dependencies that had security
+  advisories.
+
+### Fixed
+
+* Allow Tauri releases after 2.12.
+* Return webview results on Windows and Linux without `withGlobalTauri`.
+* Handle the `get_backend_state` command in the MCP Bridge plugin.
+* Accept `ipc_execute_command` arguments sent as a JSON string, including from the
+  CLI `--args` and `--payload` flags (#47).
+* Send the physical key code in `webview_keyboard` events.
+
+### Changed
+
+* Require `withGlobalTauri` only for IPC monitoring.
+* List the editors that `aix` supports in the install instructions.
+
 ## [0.13.2] - 2026-10-22
 
 ### Fixed
