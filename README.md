@@ -237,17 +237,9 @@ mcp-server-tauri/
 </details>
 
 <details>
-<summary><strong>Releasing</strong></summary>
 
-```bash
-# Release plugin (Cargo + npm)
-npm run release:plugin patch
-
-# Release server (npm only)
-npm run release:server patch
-```
-
-See [specs/releasing.md](./specs/releasing.md) for details.
+All packages share one version number. See the
+[release checklist](./AGENTS.md#releasing).
 
 </details>
 
