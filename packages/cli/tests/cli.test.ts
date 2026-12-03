@@ -6,7 +6,12 @@ import { getTestAppPort } from '../../mcp-server/tests/test-utils.js';
 
 const CLI_PATH = path.resolve(process.cwd(), 'dist/index.js');
 
-function runCli(args: string[]): ReturnType<typeof execa> {
+interface ScreenshotOutput {
+   content: Array<{ type: string; text?: string }>;
+   files: Array<{ path: string }>;
+}
+
+function runCli(args: string[]): Promise<{ stdout: string }> {
    return execa('node', [ CLI_PATH, ...args ], {
       cwd: process.cwd(),
       env: {
@@ -70,10 +75,7 @@ describe('tauri-mcp CLI', () => {
       await runCli([ 'driver-session', 'start', '--port', String(port) ]);
 
       const screenshot = await runCli([ 'webview-screenshot', '--file', outputPath, '--json' ]),
-            parsed = JSON.parse(screenshot.stdout) as {
-               content: Array<{ type: string; text?: string }>;
-               files: Array<{ path: string }>;
-            },
+            parsed = JSON.parse(screenshot.stdout) as ScreenshotOutput,
             context = parsed.content.find((item) => { return item.type === 'text'; });
 
       expect(parsed.files[0]?.path).toBe(outputPath);
