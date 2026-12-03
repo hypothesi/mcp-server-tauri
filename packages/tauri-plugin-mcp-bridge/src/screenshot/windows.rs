@@ -13,19 +13,27 @@ pub fn capture_viewport<R: Runtime>(
         use std::sync::mpsc;
         use webview2_com::{
             CapturePreviewCompletedHandler,
-            Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            },
         };
         use windows::Win32::Foundation::HGLOBAL;
         use windows::Win32::System::Com::IStream;
         use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows_core::Interface;
 
         let (tx, rx) = mpsc::channel::<Result<Screenshot, ScreenshotError>>();
 
         window
             .with_webview(move |webview| {
                 unsafe {
-                    // Get ICoreWebView2 from Tauri's webview handle
-                    let controller = webview.controller();
+                    // Rebuild Tauri's controller with the bridge's own webview2-com version.
+                    // A COM interface is a single pointer, so its bits are the raw pointer.
+                    let tauri_controller = webview.controller();
+                    let raw: *mut std::ffi::c_void = std::mem::transmute_copy(&tauri_controller);
+                    let controller = ICoreWebView2Controller::from_raw_borrowed(&raw)
+                        .expect("WebView2 controller is not null")
+                        .clone();
                     let core_webview = controller.CoreWebView2().unwrap();
 
                     // Create memory stream for PNG output
