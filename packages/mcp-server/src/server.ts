@@ -167,5 +167,6 @@ export async function startStdioServer(info: McpServerInfo): Promise<void> {
    const close = (): void => { server.close().catch(exitAfterClosingBridgeSockets); };
 
    process.stdin.once('end', close);
+   process.once('SIGINT', close);
    process.once('SIGTERM', close);
 }

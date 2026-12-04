@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 
-const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+const entry = fileURLToPath(new URL('../../src/index.ts', import.meta.url));
 
-async function verifyShutdown(trigger: 'EOF' | 'SIGTERM' | 'EOF during metadata'): Promise<void> {
+async function verifyShutdown(trigger: 'EOF' | 'SIGINT' | 'SIGTERM' | 'EOF during metadata'): Promise<void> {
    const holdMetadata = trigger === 'EOF during metadata',
          host = '127.0.0.1',
          server = new WebSocketServer({ host, port: 0 }),
@@ -30,7 +30,7 @@ async function verifyShutdown(trigger: 'EOF' | 'SIGTERM' | 'EOF during metadata'
    });
    await once(server, 'listening');
 
-   const child = spawn(process.execPath, [ entry ], { stdio: [ 'pipe', 'pipe', 'inherit' ] }),
+   const child = spawn(process.execPath, [ '--import', 'tsx', entry ], { stdio: [ 'pipe', 'pipe', 'inherit' ] }),
          lines = createInterface({ input: child.stdout }),
          { port } = server.address() as AddressInfo;
 
@@ -49,7 +49,7 @@ async function verifyShutdown(trigger: 'EOF' | 'SIGTERM' | 'EOF during metadata'
 
       const exited = once(child, 'exit', { signal: AbortSignal.timeout(4000) });
 
-      if (trigger === 'SIGTERM') {
+      if (trigger === 'SIGINT' || trigger === 'SIGTERM') {
          child.kill(trigger);
       } else {
          child.stdin.end();
@@ -77,9 +77,10 @@ it('closes all bridge sockets and exits when stdin ends', async () => {
    await verifyShutdown('EOF');
 });
 
-it.skipIf(process.platform === 'win32')('closes all bridge sockets on SIGTERM', async () => {
-   await verifyShutdown('SIGTERM');
-});
+it.skipIf(process.platform === 'win32').each([ 'SIGINT', 'SIGTERM' ] as const)(
+   'closes all bridge sockets on %s',
+   async (signal) => { await verifyShutdown(signal); }
+);
 
 it('closes a bridge socket while session startup is waiting for metadata', async () => {
    await verifyShutdown('EOF during metadata');
