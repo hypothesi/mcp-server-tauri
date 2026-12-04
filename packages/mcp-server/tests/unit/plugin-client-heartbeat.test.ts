@@ -135,6 +135,34 @@ describe('PluginClient connections', () => {
       expect(client.isConnected()).toBe(true);
    });
 
+   it('accepts a pending response from the old socket during reconnect', async () => {
+      const peers: WebSocket[] = [],
+            { port } = await createServer((socket) => { peers.push(socket); }),
+            client = createClient(port),
+            events: unknown[] = [];
+
+      client.on('event', (event: unknown) => { events.push(event); });
+      await client.connect();
+      const [ oldPeer ] = peers,
+            oldMessage = once(oldPeer, 'message'),
+            oldRequest = Promise.allSettled([ client.sendCommand({ command: 'old' }) ]),
+            [ data ] = await oldMessage,
+            { id } = JSON.parse(data.toString()) as { id: string };
+
+      oldPeer.pause();
+      client.disconnect();
+      await client.connect();
+
+      const response = { id, success: true, data: 'old response' };
+
+      oldPeer.send(JSON.stringify({ event: 'stale' }));
+      oldPeer.send(JSON.stringify(response));
+      oldPeer.resume();
+
+      expect((await oldRequest)[0]).toEqual({ status: 'fulfilled', value: response });
+      expect(events).toEqual([]);
+   });
+
    it('rejects callers of a failed shared upgrade and permits another attempt', async () => {
       let attempts = 0;
 

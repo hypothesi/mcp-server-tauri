@@ -136,23 +136,18 @@ export class PluginClient extends EventEmitter {
          });
 
          socket.on('message', (data: WebSocket.Data) => {
-            if (this._ws !== socket) {
-               return;
-            }
             try {
-               const message = JSON.parse(data.toString());
+               const message = JSON.parse(data.toString()),
+                     pending = message.id ? this._pendingRequests.get(message.id) : undefined;
 
-               // Check if this is a response to a pending request
-               if (message.id && this._pendingRequests.has(message.id)) {
-                  const pending = this._pendingRequests.get(message.id);
-
-                  if (pending) {
-                     clearTimeout(pending.timeout);
-                     this._pendingRequests.delete(message.id);
-                     pending.resolve(message);
+               if (pending) {
+                  if (pending.socket !== socket) {
+                     return;
                   }
-               } else {
-                  // It's a broadcast event
+                  clearTimeout(pending.timeout);
+                  this._pendingRequests.delete(message.id);
+                  pending.resolve(message);
+               } else if (this._ws === socket) {
                   this.emit('event', message);
                }
             } catch(e) {
