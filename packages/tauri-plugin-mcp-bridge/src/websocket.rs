@@ -23,6 +23,7 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+const MAX_QUEUED_COMMANDS: usize = 16;
 const LEGACY_ORIGIN_HEADER: &str = "sec-websocket-origin";
 
 /// WebSocket server for real-time event streaming to MCP clients.
@@ -710,7 +711,7 @@ async fn handle_connection<R: Runtime>(
     event_tx: broadcast::Sender<String>,
     app: AppHandle<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ws_stream = match accept_connection(stream).await {
+    let mut socket = match accept_connection(stream).await {
         Ok(ws_stream) => ws_stream,
         // A client that opens the TCP connection but drops before completing the WebSocket
         // upgrade (port probes, health checks, browsers/agents reconnecting) surfaces here as a
@@ -719,54 +720,74 @@ async fn handle_connection<R: Runtime>(
         Err(e) if is_benign_handshake_error(&e) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let (mut ws_sender, mut ws_receiver) = ws_stream.split();
     let mut event_rx = event_tx.subscribe();
+    let (command_tx, mut command_rx) = mpsc::channel::<Value>(MAX_QUEUED_COMMANDS);
+    let (response_tx, mut response_rx) = mpsc::channel(1);
 
-    let (response_tx, mut response_rx) = mpsc::unbounded_channel::<String>();
-
-    let send_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                Ok(msg) = event_rx.recv() => {
-                    if let Err(e) = ws_sender.send(Message::Text(msg.into())).await {
-                        eprintln!("Failed to send broadcast: {e}");
-                        break;
-                    }
-                }
-                Some(response) = response_rx.recv() => {
-                    if let Err(e) = ws_sender.send(Message::Text(response.into())).await {
-                        eprintln!("Failed to send response: {e}");
-                        break;
-                    }
-                }
-                else => break,
-            }
+    let commands = tokio::spawn(async move {
+        while let Some(command) = command_rx.recv().await {
+            let app = app.clone();
+            // Native webview calls can block a thread while waiting for the UI.
+            let response = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(dispatch_command(&app, &command))
+            })
+            .await?;
+            // Finish accepted commands in order even if their client has gone away.
+            let _ = response_tx.send(response.to_string()).await;
         }
+        Ok::<_, tokio::task::JoinError>(())
     });
 
-    while let Some(msg) = ws_receiver.next().await {
-        match msg {
-            Ok(Message::Text(text)) => {
-                if let Ok(command) = serde_json::from_str::<Value>(&text) {
-                    let response = dispatch_command(&app, &command).await;
-                    let _ = response_tx.send(response.to_string());
-                } else {
-                    eprintln!("Failed to parse command: {text}");
+    loop {
+        let outgoing = tokio::select! {
+            incoming = socket.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(command) = serde_json::from_str(&text) else {
+                        eprintln!("Failed to parse command: {text}");
+                        continue;
+                    };
+                    match command_tx.try_send(command) {
+                        Ok(()) => continue,
+                        Err(mpsc::error::TrySendError::Full(command)) => {
+                            let id = command["id"].as_str().unwrap_or("");
+                            error_response(id, "Too many pending commands on this connection").to_string()
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
                 }
-            }
-            Ok(Message::Close(_)) => {
-                println!("Client disconnected");
-                break;
-            }
-            Err(e) => {
-                eprintln!("WebSocket error: {e}");
-                break;
-            }
-            _ => {}
+                Some(Ok(Message::Close(_))) => {
+                    // Tungstenite queued the reply when it read the Close frame.
+                    let _ = socket.flush().await;
+                    println!("Client disconnected");
+                    break;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(error)) => {
+                    eprintln!("WebSocket error: {error}");
+                    break;
+                }
+                None => break,
+            },
+            event = event_rx.recv() => match event {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            response = response_rx.recv() => match response {
+                Some(response) => response,
+                None => break,
+            },
+        };
+        if let Err(error) = socket.send(Message::Text(outgoing.into())).await {
+            eprintln!("Failed to send WebSocket message: {error}");
+            break;
         }
     }
 
-    send_task.abort();
+    drop(socket);
+    drop(command_tx);
+    drop(response_rx);
+    commands.await??;
     Ok(())
 }
 
