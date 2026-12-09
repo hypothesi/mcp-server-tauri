@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-03
+
+### Security
+
+* Encode untrusted values in generated webview JavaScript.
+* Update `@modelcontextprotocol/sdk` to 1.32.2 and `ws` to 8.23.0 to fix security
+  advisories.
+
+### Fixed
+
+* Accept `ipc_execute_command` arguments sent as a JSON string (#47).
+* Send the physical key code in `webview_keyboard` events.
+* Use the element picker without `withGlobalTauri`.
+* Warn when `ipc_monitor` cannot capture IPC calls.
+
+### Changed
+
+* State that only IPC monitoring requires `withGlobalTauri`.
+
 ## [0.13.2] - 2026-10-22
 
 ### Changed

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { manageDriverSession } from '../../src/driver/session-manager';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { PluginClient } from '../../src/driver/plugin-client.js';
+import { manageDriverSession, resolveTargetApp } from '../../src/driver/session-manager';
 import { getTestAppPort } from '../test-utils';
 
 describe('Session Manager E2E Tests', () => {
@@ -116,12 +117,102 @@ describe('Session Manager E2E Tests', () => {
          expect(result2).toContain('Already connected to app on port');
       }, TIMEOUT);
 
+      it('reuses the session while a webview command is pending and preserves command order', async () => {
+         const port = getTestAppPort();
+
+         await manageDriverSession('start', undefined, port);
+         const session = resolveTargetApp(port);
+
+         // The first command outlasts the session reuse probe's one-second timeout.
+         const [ first, second, restart ] = await Promise.all([
+            session.client.sendCommand({
+               command: 'execute_js',
+               args: { script: 'return new Promise(resolve => setTimeout(() => resolve(performance.now()), 1600));' },
+            }),
+            session.client.sendCommand({ command: 'execute_js', args: { script: 'return performance.now();' } }),
+            manageDriverSession('start', undefined, port),
+         ]);
+
+         expect(restart).toContain('Already connected to app on port');
+         expect(resolveTargetApp(port)).toBe(session);
+         expect(first).toMatchObject({ success: true, data: expect.any(Number) });
+         expect(second).toMatchObject({ success: true, data: expect.any(Number) });
+         expect(second.data).toBeGreaterThanOrEqual(first.data as number);
+      }, TIMEOUT);
+
       afterAll(async () => {
          await manageDriverSession('stop');
       });
    });
 
    describe('Session Status', () => {
+      it('rejects only the excess command when the connection queue is full', async () => {
+         const port = getTestAppPort(),
+               client = new PluginClient('127.0.0.1', port);
+
+         await manageDriverSession('start', undefined, port);
+         const observer = resolveTargetApp(port).client;
+
+         try {
+            await client.connect();
+            const pending = client.sendCommand({
+               command: 'execute_js',
+               args: { script: `performance.mark('queue-active');
+                  return new Promise(resolve => setTimeout(() => {
+                     performance.clearMarks('queue-active'); resolve(true);
+                  }, 1600));` },
+            });
+
+            await vi.waitFor(async () => {
+               const started = await observer.sendCommand({
+                  command: 'execute_js',
+                  args: { script: 'return performance.getEntriesByName("queue-active").length;' },
+               });
+
+               expect(started.data).toBe(1);
+            });
+
+            const queueCapacity = 16,
+                  readState = { command: 'get_backend_state' },
+                  reads = Array.from({ length: queueCapacity + 1 }, () => { return client.sendCommand(readState); }),
+                  [ original, responses ] = await Promise.all([ pending, Promise.all(reads) ]);
+
+            expect(original).toMatchObject({ success: true, data: true });
+            expect(responses.pop()).toMatchObject({ success: false, error: 'Too many pending commands on this connection' });
+            for (const response of responses) {
+               expect(response).toMatchObject({ success: true, data: { app: { identifier: 'com.hypothesi.test-app' } } });
+            }
+            expect(client.isConnected()).toBe(true);
+            expect((await client.sendCommand(readState)).success).toBe(true);
+         } finally {
+            client.disconnect();
+         }
+      }, TIMEOUT);
+
+      it('keeps the connection alive across heartbeats during a webview command', async () => {
+         const client = new PluginClient('127.0.0.1', getTestAppPort(), {
+            heartbeatIntervalMs: 650,
+            heartbeatTimeoutMs: 500,
+         });
+
+         try {
+            await client.connect();
+            const result = await client.sendCommand({
+               command: 'execute_js',
+               args: { script: 'return new Promise(resolve => setTimeout(() => resolve("ready"), 1800));' },
+            });
+
+            expect(result).toMatchObject({ success: true, data: 'ready' });
+            expect(client.isConnected()).toBe(true);
+            await expect(client.sendCommand({ command: 'get_backend_state' })).resolves.toMatchObject({
+               success: true,
+               data: { app: { identifier: 'com.hypothesi.test-app' } },
+            });
+         } finally {
+            client.disconnect();
+         }
+      }, TIMEOUT);
+
       it('should return disconnected status when no session is active', async () => {
          // Ensure no session is active
          await manageDriverSession('stop');

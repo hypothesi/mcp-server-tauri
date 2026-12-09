@@ -14,8 +14,9 @@ pub fn capture_viewport<R: Runtime>(
 ) -> Result<Screenshot, ScreenshotError> {
     #[cfg(target_os = "android")]
     {
-        use jni::objects::{JByteArray, JValue};
         use std::sync::mpsc;
+        // Tauri's own jni, so its version always matches the JNI handle.
+        use tauri::wry::prelude::jni::objects::{JByteArray, JValue};
 
         let (tx, rx) = mpsc::channel::<Result<Screenshot, ScreenshotError>>();
 

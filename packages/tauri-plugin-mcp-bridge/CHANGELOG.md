@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-03
+
+### Security
+
+* Reject WebSocket handshakes that send `Origin` or `Sec-WebSocket-Origin` with
+  HTTP 403, so that web pages cannot control the app. Node and native MCP clients
+  are not affected.
+* Encode untrusted values in generated webview JavaScript.
+
+### Fixed
+
+* Allow Tauri 2.12.2 or any later Tauri 2 release.
+* Return webview results on Windows and Linux without `withGlobalTauri`.
+* Handle the `get_backend_state` command on the WebSocket.
+
 ## [0.13.2] - 2026-10-22
 
 ### Fixed

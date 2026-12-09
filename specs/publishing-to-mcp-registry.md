@@ -162,20 +162,5 @@ The MCP Registry publishing workflow:
 
 ## Version Management
 
-When releasing a new version:
-
-1. Update version in all three locations:
-   - `packages/mcp-server/package.json`
-   - `packages/tauri-plugin-mcp-bridge/package.json`
-   - `packages/tauri-plugin-mcp-bridge/Cargo.toml`
-
-2. Update the CLI npm package version too:
-   - `packages/cli/package.json`
-
-3. Update all package changelogs, including `packages/cli/CHANGELOG.md`
-
-4. Commit changes and create a signed tag
-
-5. Push the tag to trigger automated publishing
-
-**Note**: The `server.json` version is automatically updated by the release workflow - no manual update needed!
+Follow the [release checklist](../AGENTS.md#releasing). The release workflow updates
+the `server.json` version, so do not edit it manually.

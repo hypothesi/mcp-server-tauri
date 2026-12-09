@@ -100,6 +100,13 @@ jobs:
           cd packages/tauri-plugin-mcp-bridge
           cargo check --lib --target aarch64-linux-android
 
+      # The bridge lock tracks the latest Tauri. The test-app lock pins Tauri ~2.12.2,
+      # so this step checks the bridge against its minimum supported Tauri version.
+      - name: Cargo check (aarch64-linux-android, Tauri 2.12)
+        run: |
+          cd packages/test-app/src-tauri
+          cargo check --locked -p tauri-plugin-mcp-bridge --lib --target aarch64-linux-android
+
   test-server:
     name: Test @hypothesi/tauri-mcp-server
     runs-on: ${{ matrix.os }}

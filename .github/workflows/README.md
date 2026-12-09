@@ -127,7 +127,7 @@ For `@hypothesi/tauri-mcp-cli`:
 The release workflow supports three tag patterns:
 
    * **All packages** (same version): `v0.1.0`
-      * Releases both packages with version 0.1.0
+      * Releases all packages with version 0.1.0
       * Use for coordinated releases or major versions
 
    * **Plugin only**: `tauri-plugin-mcp-bridge/v0.1.0`
@@ -160,36 +160,7 @@ npm run standards
 
 ### Creating a Release
 
-1. Update version in package files:
-
-   ```bash
-   # For plugin
-   cd packages/tauri-plugin-mcp-bridge
-   # Update version in Cargo.toml and package.json
-
-   # For server
-   cd packages/mcp-server
-   # Update version in package.json
-   ```
-
-2. Update CHANGELOG.md files
-
-3. Commit and push changes
-
-4. Create and push a tag:
-
-   ```bash
-   # For individual package
-   git tag -s tauri-plugin-mcp-bridge/v0.1.0 -m "Release tauri-plugin-mcp-bridge v0.1.0"
-   git tag -s mcp-server/v0.1.0 -m "Release mcp-server v0.1.0"
-   git tag -s tauri-mcp-cli/v0.1.0 -m "Release tauri-mcp-cli v0.1.0"
-
-   # For all packages
-   git tag -s v0.1.0 -m "Release v0.1.0"
-
-   # Push tag
-   git push origin --tags
-   ```
+Follow the [release checklist](../../AGENTS.md#releasing).
 
 The workflows will automatically:
 
@@ -217,7 +188,7 @@ The workflows require the following permissions:
 ## Best Practices
 
 1. Always run tests locally before pushing: `npm test`
-2. Update all three CHANGELOG.md files before releases (root, mcp-server, tauri-plugin-mcp-bridge)
+2. Update all four CHANGELOG.md files before releases (see the release checklist)
 3. Use semantic versioning (MAJOR.MINOR.PATCH)
 4. Ensure versions are synchronized across package.json and Cargo.toml files
 5. The `server.json` version is automatically updated by the release workflow - no manual update needed

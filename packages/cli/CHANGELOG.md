@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-03
+
+### Fixed
+
+* Parse JSON values for flags that accept an object or any type, such as `--args`
+  and `--payload` (#47).
+
+### Changed
+
+* Update the pinned `@hypothesi/tauri-mcp-server` dependency to `0.13.3`.
+* Remove `webview_get_styles` from the CLI skill.
+
 ## [0.13.2] - 2026-10-22
 
 ### Changed

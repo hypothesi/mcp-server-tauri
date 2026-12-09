@@ -56,6 +56,7 @@ export interface PluginClientOptions {
 /* eslint-disable no-plusplus */
 export class PluginClient extends EventEmitter {
    private _ws: WebSocket | null = null;
+   private _connecting: Promise<void> | null = null;
    private _url: string;
    private _host: string;
    private _port: number;
@@ -68,6 +69,7 @@ export class PluginClient extends EventEmitter {
    private readonly _heartbeatIntervalMs: number;
    private readonly _heartbeatTimeoutMs: number;
    private _pendingRequests: Map<string, {
+      socket: WebSocket;
       resolve: (value: PluginResponse) => void;
       reject: (reason: Error) => void;
       timeout: NodeJS.Timeout;
@@ -125,18 +127,21 @@ export class PluginClient extends EventEmitter {
          throw new Error('MCP server is shutting down');
       }
 
-      return new Promise((resolve, reject) => {
-         if (this._ws?.readyState === WebSocket.OPEN) {
-            resolve();
-            return;
-         }
+      if (this._ws?.readyState === WebSocket.OPEN) {
+         return;
+      }
+      if (this._ws?.readyState === WebSocket.CONNECTING && this._connecting) {
+         return this._connecting;
+      }
 
-         const socket = new WebSocket(this._url);
+      this._clearReconnectTimer();
+      const socket = new WebSocket(this._url);
 
-         this._ws = socket;
-         bridgeSockets.add(socket);
-
-         this._ws.on('open', () => {
+      this._ws = socket;
+      bridgeSockets.add(socket);
+      this._connecting = new Promise<void>((resolve, reject) => {
+         socket.on('open', () => {
+            this._connecting = null;
             // Connected to MCP Bridge plugin
             this._reconnectAttempts = 0;
             this._startHeartbeat();
@@ -144,25 +149,25 @@ export class PluginClient extends EventEmitter {
             resolve();
          });
 
-         this._ws.on('pong', () => {
-            this._clearHeartbeatTimeout();
+         socket.on('pong', () => {
+            if (this._ws === socket) {
+               this._clearHeartbeatTimeout();
+            }
          });
 
-         this._ws.on('message', (data: WebSocket.Data) => {
+         socket.on('message', (data: WebSocket.Data) => {
             try {
-               const message = JSON.parse(data.toString());
+               const message = JSON.parse(data.toString()),
+                     pending = message.id ? this._pendingRequests.get(message.id) : undefined;
 
-               // Check if this is a response to a pending request
-               if (message.id && this._pendingRequests.has(message.id)) {
-                  const pending = this._pendingRequests.get(message.id);
-
-                  if (pending) {
-                     clearTimeout(pending.timeout);
-                     this._pendingRequests.delete(message.id);
-                     pending.resolve(message);
+               if (pending) {
+                  if (pending.socket !== socket) {
+                     return;
                   }
-               } else {
-                  // It's a broadcast event
+                  clearTimeout(pending.timeout);
+                  this._pendingRequests.delete(message.id);
+                  pending.resolve(message);
+               } else if (this._ws === socket) {
                   this.emit('event', message);
                }
             } catch(e) {
@@ -170,26 +175,32 @@ export class PluginClient extends EventEmitter {
             }
          });
 
-         this._ws.on('error', (err) => {
+         socket.on('error', (err) => {
             // WebSocket error - emit for any listeners, then reject the promise.
             // Note: The constructor attaches a default error handler to prevent crashes.
-            this.emit('error', err);
+            if (this._ws === socket) {
+               this.emit('error', err);
+            }
             reject(err);
          });
 
-         this._ws.on('close', () => {
+         socket.on('close', () => {
             bridgeSockets.delete(socket);
-            // Disconnected from MCP Bridge plugin
-            this._stopHeartbeat();
-            this.emit('disconnected');
-            this._ws = null;
 
-            // Reject all pending requests since the connection is gone
             for (const [ id, pending ] of this._pendingRequests) {
-               clearTimeout(pending.timeout);
-               pending.reject(new Error('Connection closed'));
-               this._pendingRequests.delete(id);
+               if (pending.socket === socket) {
+                  clearTimeout(pending.timeout);
+                  pending.reject(new Error('Connection closed'));
+                  this._pendingRequests.delete(id);
+               }
             }
+
+            if (this._ws !== socket) {
+               return;
+            }
+            this._stopHeartbeat();
+            this._ws = null;
+            this._connecting = null;
 
             // Auto-reconnect with exponential backoff (max 30s)
             if (this._shouldReconnect && !shuttingDown) {
@@ -209,8 +220,10 @@ export class PluginClient extends EventEmitter {
                }, delay);
                this._reconnectTimer.unref();
             }
+            this.emit('disconnected');
          });
       });
+      return this._connecting;
    }
 
    /**
@@ -220,15 +233,8 @@ export class PluginClient extends EventEmitter {
       this._shouldReconnect = false; // Prevent auto-reconnect
       this._stopHeartbeat();
 
-      if (this._reconnectTimer) {
-         clearTimeout(this._reconnectTimer);
-         this._reconnectTimer = null;
-      }
-
-      if (this._ws) {
-         this._ws.close();
-         this._ws = null;
-      }
+      this._clearReconnectTimer();
+      this._ws?.close();
    }
 
    /**
@@ -327,7 +333,8 @@ export class PluginClient extends EventEmitter {
          // Generate unique ID for this request
          const id = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
-         const commandWithId = { ...command, id };
+         const commandWithId = { ...command, id },
+               socket = this._ws;
 
          const response = await new Promise<PluginResponse>((resolve, reject) => {
             // Set up timeout
@@ -337,11 +344,10 @@ export class PluginClient extends EventEmitter {
             }, timeoutMs);
 
             // Store pending request
-            this._pendingRequests.set(id, { resolve, reject, timeout });
+            this._pendingRequests.set(id, { socket, resolve, reject, timeout });
 
             // Send command
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-            this._ws!.send(JSON.stringify(commandWithId), (error) => {
+            socket.send(JSON.stringify(commandWithId), (error) => {
                if (error) {
                   clearTimeout(timeout);
                   this._pendingRequests.delete(id);
@@ -368,6 +374,13 @@ export class PluginClient extends EventEmitter {
     */
    public isConnected(): boolean {
       return this._ws?.readyState === WebSocket.OPEN;
+   }
+
+   private _clearReconnectTimer(): void {
+      if (this._reconnectTimer) {
+         clearTimeout(this._reconnectTimer);
+         this._reconnectTimer = null;
+      }
    }
 
    private _clearHeartbeatTimeout(): void {
