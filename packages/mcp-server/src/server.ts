@@ -11,10 +11,21 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { TOOLS, TOOL_MAP, ToolResult, ToolContent } from './tools-registry.js';
 import { PROMPTS, PROMPT_MAP } from './prompts-registry.js';
 import { createMcpLogger } from './logger.js';
+import { closeBridgeSocketsForShutdown } from './driver/plugin-client.js';
 
 /* eslint-disable no-process-exit */
 
 const serverLogger = createMcpLogger('SERVER');
+
+const SHUTDOWN_TIMEOUT_MS = 1000;
+
+function exitAfterClosingBridgeSockets(): void {
+   const exit = (): never => { return process.exit(0); };
+
+   // A bridge that never acknowledges Close must not keep the stdio process alive.
+   setTimeout(exit, SHUTDOWN_TIMEOUT_MS).unref();
+   closeBridgeSocketsForShutdown().then(exit, exit);
+}
 
 export interface McpServerInfo {
    name: string;
@@ -75,15 +86,14 @@ export function createMcpServer(info: McpServerInfo): Server {
       const message = error instanceof Error ? error.message : String(error);
 
       if (message.includes('broken pipe') || message.includes('EPIPE')) {
-         process.exit(0);
+         exitAfterClosingBridgeSockets();
+         return;
       }
 
       serverLogger.error(message);
    };
 
-   server.onclose = () => {
-      process.exit(0);
-   };
+   server.onclose = exitAfterClosingBridgeSockets;
 
    server.setRequestHandler(ListToolsRequestSchema, async () => {
       return {
@@ -154,4 +164,9 @@ export async function startStdioServer(info: McpServerInfo): Promise<void> {
          server = createMcpServer(info);
 
    await server.connect(transport);
+   const close = (): void => { server.close().catch(exitAfterClosingBridgeSockets); };
+
+   process.stdin.once('end', close);
+   process.once('SIGINT', close);
+   process.once('SIGTERM', close);
 }

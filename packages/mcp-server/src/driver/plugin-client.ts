@@ -7,6 +7,21 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 30000,
       DEFAULT_HEARTBEAT_TIMEOUT_MS = 10000,
       DEFAULT_CONNECTION_CHECK_TIMEOUT_MS = 1000;
 
+// Discovery and in-flight connections may not belong to a registered session yet.
+const bridgeSockets = new Set<WebSocket>();
+
+let shuttingDown = false;
+
+/** Drain all bridge connections before the MCP process exits. */
+export async function closeBridgeSocketsForShutdown(): Promise<void> {
+   shuttingDown = true;
+   await Promise.all(Array.from(bridgeSockets, (socket) => {
+      return new Promise<void>((resolve) => {
+         socket.once('close', () => { resolve(); });
+         socket.close();
+      });
+   }));
+}
 
 interface PluginCommand {
    id?: string;
@@ -108,6 +123,10 @@ export class PluginClient extends EventEmitter {
     * Connect to the plugin's WebSocket server
     */
    public async connect(): Promise<void> {
+      if (shuttingDown) {
+         throw new Error('MCP server is shutting down');
+      }
+
       if (this._ws?.readyState === WebSocket.OPEN) {
          return;
       }
@@ -119,6 +138,7 @@ export class PluginClient extends EventEmitter {
       const socket = new WebSocket(this._url);
 
       this._ws = socket;
+      bridgeSockets.add(socket);
       this._connecting = new Promise<void>((resolve, reject) => {
          socket.on('open', () => {
             this._connecting = null;
@@ -165,6 +185,8 @@ export class PluginClient extends EventEmitter {
          });
 
          socket.on('close', () => {
+            bridgeSockets.delete(socket);
+
             for (const [ id, pending ] of this._pendingRequests) {
                if (pending.socket === socket) {
                   clearTimeout(pending.timeout);
@@ -181,7 +203,7 @@ export class PluginClient extends EventEmitter {
             this._connecting = null;
 
             // Auto-reconnect with exponential backoff (max 30s)
-            if (this._shouldReconnect) {
+            if (this._shouldReconnect && !shuttingDown) {
                this._reconnectAttempts++;
                const delay = Math.min(this._reconnectDelay * this._reconnectAttempts, 30000);
 
