@@ -32,27 +32,48 @@ First, verify this is a Tauri v2 project:
 Examine these files and report what needs to be added or updated:
 
 ### 1. Rust Plugin Dependency
-Check \`src-tauri/Cargo.toml\` for \`tauri-plugin-mcp-bridge\`. If missing or outdated, note that it needs:
+Check \`src-tauri/Cargo.toml\` for \`tauri-plugin-mcp-bridge\`. If missing or outdated,
+recommend the development-only optional feature setup so default release builds do not compile
+the plugin or dependencies used only by it:
 \`\`\`toml
+[features]
+mcp-bridge = ["dep:tauri-plugin-mcp-bridge"]
+
 [dependencies]
-tauri-plugin-mcp-bridge = "${versions.plugin.cargo}"
+tauri-plugin-mcp-bridge = { version = "${versions.plugin.cargo}", optional = true }
 \`\`\`
+(If the project already uses an unconditional \`[dependencies]\` entry, keep it only if the user prefers that setup.)
 
 ### 2. Plugin Registration
-Check \`src-tauri/src/lib.rs\` or \`src-tauri/src/main.rs\` for plugin registration. It should have:
+Check \`src-tauri/src/lib.rs\` or \`src-tauri/src/main.rs\` for plugin registration. With the optional feature setup, use:
 \`\`\`rust
-#[cfg(debug_assertions)]
-{
-    builder = builder.plugin(tauri_plugin_mcp_bridge::init());
-}
+let builder = tauri::Builder::default();
+
+#[cfg(all(debug_assertions, feature = "mcp-bridge"))]
+let builder = builder.plugin(
+    tauri_plugin_mcp_bridge::Builder::new()
+        // Recommended for desktop dev; omit or set "0.0.0.0" for remote devices.
+        .bind_address("127.0.0.1")
+        // Grants mcp-bridge:default dynamically so capabilities/default.json stays clean.
+        .grant_default_capability(["main"])
+        .build(),
+);
 \`\`\`
+Replace \`["main"]\` with the app's target window label(s), or use a Tauri glob like \`["*"]\` for multi-window or dynamic windows.
+The generated capability applies only to origins Tauri classifies as local (including the configured \`devUrl\`);
+additional remote origins require calling \`app.add_capability(...)\` directly.
 
 ### 3. Global Tauri Setting
 Check \`src-tauri/tauri.conf.json\` for \`withGlobalTauri: true\` under the \`app\` section.
-**This is required** - without it, the MCP bridge cannot communicate with the webview.
+Without it, \`ipc_monitor\` cannot capture IPC calls. The other tools do not need it.
+To keep it out of production builds, put \`{ "app": { "withGlobalTauri": true } }\` in a dev-only config file
+(e.g., \`src-tauri/tauri.mcp.conf.json\`) and pass \`--config src-tauri/tauri.mcp.conf.json\` when running dev.
 
 ### 4. Plugin Permissions
-Check \`src-tauri/capabilities/default.json\` (or similar) for \`"mcp-bridge:default"\` permission.
+If using \`.grant_default_capability([...])\` above, **do not** add \`"mcp-bridge:default"\` to \`src-tauri/capabilities/default.json\`
+(doing so breaks \`tauri-build\` when the optional \`mcp-bridge\` feature is disabled).
+Only add \`"mcp-bridge:default"\` to \`src-tauri/capabilities/default.json\` when using an unconditional dependency
+without \`.grant_default_capability([...])\`.
 
 ## Your Response Format
 
@@ -67,15 +88,19 @@ Only after I say yes should you make any modifications.
 ## After Setup
 
 Once changes are approved and made:
-1. Run the Tauri app in development mode (\`cargo tauri dev\`)
+1. Run the Tauri app in development mode
+   (\`cargo tauri dev --features mcp-bridge\`, or \`cargo tauri dev\` if not using an optional feature)
 2. Use \`driver_session\` with action "start" to connect
 3. Use \`driver_session\` with action "status" to verify
 
 ## Notes
 
-- The plugin only runs in debug builds so it won't affect production
-- The WebSocket server binds to \`0.0.0.0:9223\` by default
-- For localhost-only access, use \`Builder::new().bind_address("127.0.0.1").build()\``;
+- When the \`mcp-bridge\` feature is disabled, Cargo does not compile the plugin or dependencies used only by it
+- The WebSocket server binds to \`0.0.0.0:9223\` by default;
+  for localhost-only desktop access, use \`Builder::new().bind_address("127.0.0.1")\`
+- Under the default release profile, \`#[cfg(all(debug_assertions, feature = "mcp-bridge"))]\`
+  prevents registering the bridge even if a release build is run with \`--all-features\`
+- If \`build.removeUnusedCommands\` is enabled, Tauri's build-time pruning does not account for dynamic capabilities`;
 </script>
 
 # Getting Started with MCP Server Tauri
@@ -192,9 +217,56 @@ The copied text contains step-by-step instructions for:
 <details>
 <summary>Prefer to do it yourself? Click here for step-by-step instructions</summary>
 
-#### 1. Install the Rust Plugin
+#### Option A: Development-only Setup (Recommended)
 
-From your `src-tauri` directory:
+Excludes `tauri-plugin-mcp-bridge` and dependencies used only by it from default release builds, and keeps `"mcp-bridge:default"` out of `src-tauri/capabilities/default.json`.
+
+> **Note:** `Builder::grant_default_capability` is not available in published `0.13.3` yet; use a release containing this method.
+
+1. Add an optional dependency and feature in `src-tauri/Cargo.toml`:
+
+```toml
+[features]
+mcp-bridge = ["dep:tauri-plugin-mcp-bridge"]
+
+[dependencies]
+tauri-plugin-mcp-bridge = { version = "<version>", optional = true }
+```
+
+2. Register the plugin with dynamic capability granting in `src-tauri/src/lib.rs` (or `src-tauri/src/main.rs`):
+
+```rust
+let builder = tauri::Builder::default();
+// ... your other plugins and configuration
+
+#[cfg(all(debug_assertions, feature = "mcp-bridge"))]
+let builder = builder.plugin(
+    tauri_plugin_mcp_bridge::Builder::new()
+        .bind_address("127.0.0.1") // recommended for desktop dev; default is 0.0.0.0
+        .grant_default_capability(["main"])
+        .build(),
+);
+
+builder
+    .run(tauri::generate_context!())
+    .expect("error while running tauri application");
+```
+
+Do **not** add `"mcp-bridge:default"` to `src-tauri/capabilities/default.json` with this option, or `tauri-build` will fail when `mcp-bridge` is disabled. For multiple or dynamically created windows, pass multiple labels or a glob such as `["*"]`.
+
+If you need `ipc_monitor` without leaving `withGlobalTauri: true` in `src-tauri/tauri.conf.json`, place `{ "app": { "withGlobalTauri": true } }` in a dev-only config file (e.g. `src-tauri/tauri.mcp.conf.json`) and pass `--config src-tauri/tauri.mcp.conf.json`.
+
+3. Start dev mode with:
+
+```bash
+cargo tauri dev --features mcp-bridge
+```
+
+#### Option B: Simple Setup
+
+Use this if you prefer an unconditional dependency with static permissions:
+
+1. From your `src-tauri` directory:
 
 ```bash
 cargo add tauri-plugin-mcp-bridge
@@ -202,43 +274,23 @@ cargo add tauri-plugin-mcp-bridge
 
 Or manually add to `Cargo.toml`: <code>tauri-plugin-mcp-bridge = "{{ versions.plugin.cargo }}"</code>
 
-#### 2. Register the Plugin
-
-In your app's entry point (`src-tauri/src/lib.rs` or `src-tauri/src/main.rs`):
+2. Register the plugin in `src-tauri/src/lib.rs` (or `src-tauri/src/main.rs`):
 
 ```rust
-let mut builder = tauri::Builder::default();
+let builder = tauri::Builder::default();
 // ... your other plugins and configuration
 
 #[cfg(debug_assertions)]
-{
-    builder = builder.plugin(tauri_plugin_mcp_bridge::init());
-}
+let builder = builder.plugin(tauri_plugin_mcp_bridge::init());
 
 builder
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 ```
 
-#### 3. Enable Global Tauri
+3. *(Optional, required only for `ipc_monitor`)* Add `withGlobalTauri: true` under `app` in `src-tauri/tauri.conf.json`.
 
-In `src-tauri/tauri.conf.json`, add:
-
-```json
-{
-  "app": {
-    "withGlobalTauri": true
-  }
-}
-```
-
-::: warning Required for IPC monitoring
-Without `withGlobalTauri`, `ipc_monitor` cannot capture IPC calls. The other tools do not need it.
-:::
-
-#### 4. Add Plugin Permissions
-
-Add to `src-tauri/capabilities/default.json`:
+4. Add `"mcp-bridge:default"` to `src-tauri/capabilities/default.json`:
 
 ```json
 {
@@ -246,6 +298,12 @@ Add to `src-tauri/capabilities/default.json`:
     "mcp-bridge:default"
   ]
 }
+```
+
+5. Start dev mode with:
+
+```bash
+cargo tauri dev
 ```
 
 </details>
@@ -257,6 +315,10 @@ Add to `src-tauri/capabilities/default.json`:
 Run your app and start talking to your AI assistant:
 
 ```bash
+# Option A (optional feature setup)
+cargo tauri dev --features mcp-bridge
+
+# Option B (unconditional dependency setup)
 cargo tauri dev
 ```
 
@@ -308,9 +370,9 @@ If your AI assistant doesn't recognize the Tauri tools:
 
 If the AI can't connect to your Tauri app:
 
-1. Make sure your app is running (`cargo tauri dev`)
-2. Verify `withGlobalTauri` is enabled in `tauri.conf.json`
-3. Check that `mcp-bridge:default` permission is added
+1. Make sure your app is running (`cargo tauri dev --features mcp-bridge`, or `cargo tauri dev` without an optional feature)
+2. Check that `mcp-bridge:default` is granted (either via `.grant_default_capability([...])` for your target window labels or in `capabilities/default.json`)
+3. If `ipc_monitor` captures no events, verify `withGlobalTauri: true` is enabled in your dev config or `tauri.conf.json`
 4. Look for WebSocket errors in your app's console (port 9223)
 
 ### Need Help?
