@@ -25,8 +25,56 @@ Or add manually to your `src-tauri/Cargo.toml`:
 
 ```toml
 [dependencies]
-tauri-plugin-mcp-bridge = "0.13.1"
+tauri-plugin-mcp-bridge = "0.13.3"
 ```
+
+### Development-only Setup (Recommended)
+
+An unconditional entry in `[dependencies]` still compiles the plugin and its dependencies during release builds, and placing `"mcp-bridge:default"` in `src-tauri/capabilities/default.json` leaves debug permissions in production config (and fails `tauri-build` if the crate is made optional and disabled).
+
+To exclude the plugin from default release builds and keep static capability files clean, gate it behind an optional Cargo feature and grant its capability dynamically at runtime:
+
+> **Note:** `Builder::grant_default_capability` is not available in published `0.13.3` yet; use a release containing this method.
+
+```toml
+[features]
+mcp-bridge = ["dep:tauri-plugin-mcp-bridge"]
+
+[dependencies]
+tauri-plugin-mcp-bridge = { version = "<version>", optional = true }
+```
+
+```rust
+fn main() {
+    let builder = tauri::Builder::default();
+
+    #[cfg(all(debug_assertions, feature = "mcp-bridge"))]
+    let builder = builder.plugin(
+        tauri_plugin_mcp_bridge::Builder::new()
+            .bind_address("127.0.0.1") // recommended for desktop dev; default is 0.0.0.0
+            .grant_default_capability(["main"])
+            .build(),
+    );
+
+    builder
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+```
+
+When the `mcp-bridge` feature is disabled, Cargo does not compile the plugin or dependencies used only by it. Under the default release profile (`debug_assertions = false`), the bridge is not registered even if `--all-features` is passed.
+
+Then start dev mode with:
+
+```bash
+cargo tauri dev --features mcp-bridge
+```
+
+Pass multiple window labels (e.g. `["main", "settings"]`) or a Tauri glob such as `["*"]` if your app uses secondary or dynamically created windows. The generated capability applies only to origins Tauri classifies as local (including the configured `devUrl`); additional remote origins require calling `app.add_capability(...)` directly with a custom `CapabilityBuilder`.
+
+If your project enables `build.removeUnusedCommands`, note that Tauri's build-time command pruning does not account for dynamically registered capabilities.
+
+If you need `ipc_monitor` without leaving `withGlobalTauri: true` in your main `src-tauri/tauri.conf.json`, place `{ "app": { "withGlobalTauri": true } }` in a dev-only config file (e.g. `src-tauri/tauri.mcp.conf.json`) and pass `--config src-tauri/tauri.mcp.conf.json`.
 
 ### Optional: TypeScript Bindings
 
@@ -248,7 +296,9 @@ npm test
 
 ## Permissions
 
-Add the plugin's default permission to your Tauri capabilities file (`src-tauri/capabilities/default.json`):
+When using the optional feature setup above, call `.grant_default_capability(["main"])` on `Builder` to register `mcp-bridge:default` dynamically during plugin setup—do **not** add it to `src-tauri/capabilities/default.json`, or `tauri-build` will fail when the feature is disabled.
+
+If you use an unconditional dependency instead, add the plugin's default permission to your Tauri capabilities file (`src-tauri/capabilities/default.json`):
 
 ```json
 {

@@ -96,7 +96,9 @@ use logging::{mcp_log_error, mcp_log_info};
 use monitor::IPCMonitor;
 use script_registry::create_shared_registry;
 use std::sync::{Arc, Mutex};
-use tauri::{plugin::Builder as PluginBuilder, plugin::TauriPlugin, Manager, Runtime};
+use tauri::{
+    ipc::CapabilityBuilder, plugin::Builder as PluginBuilder, plugin::TauriPlugin, Manager, Runtime,
+};
 use tokio::sync::broadcast;
 
 /// Initializes the MCP Bridge plugin.
@@ -136,7 +138,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     init_with_config(Config::default())
 }
 
+const PLUGIN_NAME: &str = "mcp-bridge";
+const DYNAMIC_CAPABILITY_ID: &str = "mcp-bridge-dynamic";
+const DEFAULT_PERMISSION: &str = "mcp-bridge:default";
+
 /// Initializes the MCP Bridge plugin with custom configuration.
+///
+/// To register `mcp-bridge:default` dynamically during plugin setup instead of
+/// listing it in static capability files, use [`Builder::grant_default_capability`].
 ///
 /// # Arguments
 ///
@@ -155,10 +164,29 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 ///     .expect("error while running tauri application");
 /// ```
 pub fn init_with_config<R: Runtime>(config: Config) -> TauriPlugin<R> {
+    init_with_options(config, Vec::new())
+}
+
+pub(crate) fn build_default_capability(windows: &[String]) -> Option<CapabilityBuilder> {
+    if windows.is_empty() {
+        return None;
+    }
+
+    Some(
+        CapabilityBuilder::new(DYNAMIC_CAPABILITY_ID)
+            .windows(windows.iter().cloned())
+            .permission(DEFAULT_PERMISSION),
+    )
+}
+
+pub(crate) fn init_with_options<R: Runtime>(
+    config: Config,
+    capability_windows: Vec<String>,
+) -> TauriPlugin<R> {
     let bind_address = config.bind_address.clone();
     let base_port = config.base_port;
 
-    PluginBuilder::<R>::new("mcp-bridge")
+    PluginBuilder::<R>::new(PLUGIN_NAME)
         .invoke_handler(tauri::generate_handler![
             commands::execute_command::execute_command,
             commands::window_info::get_window_info,
@@ -176,6 +204,12 @@ pub fn init_with_config<R: Runtime>(config: Config) -> TauriPlugin<R> {
         ])
         .js_init_script(include_str!("bridge.js").to_string())
         .setup(move |app, _api| {
+            // Register dynamic ACL before windows are created in app setup so
+            // bridge.js init scripts are authorized on first load.
+            if let Some(capability) = build_default_capability(&capability_windows) {
+                app.add_capability(capability)?;
+            }
+
             // Initialize script executor state
             app.manage(ScriptExecutor::new());
 
@@ -226,4 +260,37 @@ pub fn init_with_config<R: Runtime>(config: Config) -> TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::ipc::RuntimeCapability;
+
+    #[test]
+    fn build_default_capability_returns_none_when_empty() {
+        assert!(build_default_capability(&[]).is_none());
+    }
+
+    #[test]
+    fn build_default_capability_sets_identifier_windows_and_permission() {
+        let windows = vec!["main".to_string(), "settings".to_string()];
+        let cap = build_default_capability(&windows)
+            .expect("capability should be built")
+            .build();
+
+        match cap {
+            tauri::utils::acl::capability::CapabilityFile::Capability(capability) => {
+                assert_eq!(capability.identifier, DYNAMIC_CAPABILITY_ID);
+                assert_eq!(capability.windows, vec!["main", "settings"]);
+                let permissions: Vec<&str> = capability
+                    .permissions
+                    .iter()
+                    .map(|p| p.identifier().get())
+                    .collect();
+                assert_eq!(permissions, vec![DEFAULT_PERMISSION]);
+            }
+            _ => panic!("expected single capability file"),
+        }
+    }
 }
